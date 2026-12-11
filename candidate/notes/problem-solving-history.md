@@ -74,6 +74,6 @@
 
 ### Verification & Benchmark (`python3 candidate/vision/test_and_benchmark.py`)
 - **Mask-geometry unit test (`35.0°` rotated `120×44` shape)**: Centroid error `0.01 px`, exact rasterized area `5400 px`, orientation error `0.54°`.
-- **End-to-end video + live dir test**: 65-frame clip with frames `25–44` absent verified `TRACKING → LOST (area_px=0) → TRACKING`, generating `tracks.jsonl` and `annotated.mp4` at `285.47 FPS`.
-- **Sustained CPU FPS benchmark (`120` frames @ `640×480`)**: **`412.2 FPS`** (`avg = 2.43 ms`, `p95 = 3.15 ms`), exceeding the `>= 15 FPS` requirement.
+- **End-to-end video + live dir test**: 65-frame clip with frames `25–44` absent verified `TRACKING → LOST (area_px=0) → TRACKING`, generating `tracks.jsonl` and `annotated.mp4` at `397.79 FPS`.
+- **Sustained CPU FPS benchmark (`120` frames @ `640×480`)**: **`985.0 FPS`** (`avg = 1.02 ms`, `p95 = 1.58 ms`) after ROI-scoped morphology/moments, preallocated mask buffer, and L1 LAB similarity (up from `412.2 FPS`), exceeding the `>= 15 FPS` requirement.
 - Documented setup in `candidate/vision/README.md`, `.env.example`, `requirements.txt`, and `candidate/notes/level-03-answers.md`.

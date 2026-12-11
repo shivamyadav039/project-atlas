@@ -26,12 +26,19 @@ class MaskGeometry:
     obb_points: Optional[np.ndarray] = None
 
 
-def extract_mask_geometry(mask: np.ndarray) -> MaskGeometry:
+def extract_mask_geometry(
+    mask: np.ndarray,
+    full_shape: Optional[Tuple[int, int]] = None,
+    offset_xy: Tuple[int, int] = (0, 0),
+) -> MaskGeometry:
     """
     Compute exact spatial geometry directly from a binary segmentation mask (0/255).
-    No bounding-box shortcuts are used.
+    Supports ROI-scoped masks via `full_shape=(H, W)` and `offset_xy=(x0, y0)`
+    to avoid scanning empty background pixels. No bounding-box shortcuts are used.
     """
-    h, w = mask.shape[:2]
+    mh, mw = mask.shape[:2]
+    h, w = full_shape if full_shape is not None else (mh, mw)
+    ox, oy = offset_xy
     total_px = max(1, h * w)
     binary = (mask > 0).astype(np.uint8)
     area_px = int(cv2.countNonZero(binary))
@@ -48,10 +55,10 @@ def extract_mask_geometry(mask: np.ndarray) -> MaskGeometry:
 
     m = cv2.moments(binary, binaryImage=True)
     m00 = m["m00"] if m["m00"] > 0 else float(area_px)
-    cx = float(m["m10"] / m00)
-    cy = float(m["m01"] / m00)
+    cx = float(m["m10"] / m00) + ox
+    cy = float(m["m01"] / m00) + oy
 
-    # Principal axis orientation from second-order central moments
+    # Principal axis orientation from second-order central moments (translation-invariant)
     mu20 = m["mu20"]
     mu02 = m["mu02"]
     mu11 = m["mu11"]
@@ -62,22 +69,14 @@ def extract_mask_geometry(mask: np.ndarray) -> MaskGeometry:
         orientation_deg = float(math.degrees(theta_rad))
 
     x, y, bw, bh = cv2.boundingRect(binary)
-    contours, _ = cv2.findContours(binary, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    obb_pts = None
-    if contours:
-        largest = max(contours, key=cv2.contourArea)
-        if len(largest) >= 5 or cv2.contourArea(largest) > 0:
-            rect = cv2.minAreaRect(largest)
-            obb_pts = np.int32(np.round(cv2.boxPoints(rect)))
-
     return MaskGeometry(
         area_px=area_px,
         area_pct=round(100.0 * area_px / total_px, 4),
         centroid_px=(round(cx, 2), round(cy, 2)),
         centroid_norm=(round(cx / w, 5), round(cy / h, 5)),
-        bbox=(int(x), int(y), int(bw), int(bh)),
+        bbox=(int(x + ox), int(y + oy), int(bw), int(bh)),
         orientation_deg=round(orientation_deg, 2),
-        obb_points=obb_pts,
+        obb_points=None,
     )
 
 
@@ -167,6 +166,9 @@ class SegmenterTracker:
         self._velocity_px_s: Tuple[float, float] = (0.0, 0.0)
         self._last_timestamp_ms: Optional[float] = None
         self._expected_area: Optional[float] = None
+        self._k_open = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+        self._k_close = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+        self._mask_buf: Optional[np.ndarray] = None
 
     def _fit_appearance_model(
         self, frame_bgr: np.ndarray, bbox_norm: Tuple[float, float, float, float]
@@ -219,13 +221,12 @@ class SegmenterTracker:
         self._last_centroid = (x0 + bw * 0.5, y0 + bh * 0.5)
         self._expected_area = float(bw * bh * 0.65)
 
-    def _compute_prob_map(
+    def _compute_prob_crop(
         self, frame_bgr: np.ndarray, roi: Optional[Tuple[int, int, int, int]]
-    ) -> np.ndarray:
+    ) -> Tuple[np.ndarray, int, int]:
         h, w = frame_bgr.shape[:2]
-        prob_full = np.zeros((h, w), dtype=np.uint8)
         if self._fg_hist is None or self._fg_lab is None:
-            return prob_full
+            return np.zeros((h, w), dtype=np.uint8), 0, 0
 
         if roi is None:
             x0, y0, x1, y1 = 0, 0, w, h
@@ -233,21 +234,24 @@ class SegmenterTracker:
             x0, y0, x1, y1 = roi
         crop = frame_bgr[y0:y1, x0:x1]
         if crop.size == 0:
-            return prob_full
+            return np.zeros((0, 0), dtype=np.uint8), x0, y0
 
         hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
         backproj = cv2.calcBackProject([hsv], [0, 1], self._fg_hist, [0, 180, 0, 256], 1.0)
 
-        lab = cv2.cvtColor(crop, cv2.COLOR_BGR2LAB).astype(np.float32)
-        # Weight chromaticity (a, b) higher than lightness (L) for lighting robustness
-        diff = lab - self._fg_lab
-        dist = np.sqrt(0.25 * diff[:, :, 0] ** 2 + diff[:, :, 1] ** 2 + diff[:, :, 2] ** 2)
-        lab_sim = np.clip(255.0 * np.exp(-dist / 36.0), 0, 255).astype(np.uint8)
+        # Fast L1 chromaticity similarity in LAB (avoids float32 sqrt/exp allocations)
+        lab = cv2.cvtColor(crop, cv2.COLOR_BGR2LAB).astype(np.int16)
+        fg_l, fg_a, fg_b = int(self._fg_lab[0]), int(self._fg_lab[1]), int(self._fg_lab[2])
+        dist = (
+            (np.abs(lab[:, :, 0] - fg_l) >> 2)
+            + np.abs(lab[:, :, 1] - fg_a)
+            + np.abs(lab[:, :, 2] - fg_b)
+        )
+        lab_sim = np.clip(255 - (dist * 4), 0, 255).astype(np.uint8)
 
         combined = cv2.addWeighted(backproj.astype(np.uint8), 0.55, lab_sim, 0.45, 0)
         combined = cv2.GaussianBlur(combined, (5, 5), 0)
-        prob_full[y0:y1, x0:x1] = combined
-        return prob_full
+        return combined, x0, y0
 
     def process_frame(
         self, frame_bgr: np.ndarray, timestamp_ms: float, description: str
@@ -285,9 +289,18 @@ class SegmenterTracker:
             if self.worker.submit_if_idle(frame_bgr, timestamp_ms, description):
                 self.last_submit_ms = timestamp_ms
 
-        # 3. Local high-FPS segmentation & mask geometry extraction
-        mask = np.zeros((h, w), dtype=np.uint8)
+        # 3. Local high-FPS segmentation & mask geometry extraction (ROI-scoped)
+        if self._mask_buf is None or self._mask_buf.shape != (h, w):
+            self._mask_buf = np.zeros((h, w), dtype=np.uint8)
+        else:
+            self._mask_buf.fill(0)
+        mask = self._mask_buf
+
         pred_center = None
+        geom = MaskGeometry(
+            area_px=0, area_pct=0.0, centroid_px=None, centroid_norm=None,
+            bbox=(0, 0, 0, 0), orientation_deg=None, obb_points=None,
+        )
         if self._fg_hist is not None and self.status != "LOST":
             if self._last_centroid is not None:
                 px = self._last_centroid[0] + self._velocity_px_s[0] * min(dt_s, 0.2)
@@ -305,19 +318,27 @@ class SegmenterTracker:
                 ry1 = min(h, int(pred_center[1] + pad))
                 roi = (rx0, ry0, rx1, ry1)
 
-            prob = self._compute_prob_map(frame_bgr, roi)
-            max_jump = self.max_jump_frac * math.hypot(w, h)
-            min_area = max(45, int(0.0005 * h * w))
-            mask = clean_binary_mask(
-                prob,
-                threshold=120,
-                min_area_px=min_area,
-                pred_center=pred_center if self.status == "TRACKING" else None,
-                expected_area=self._expected_area,
-                max_jump_px=max_jump,
-            )
-
-        geom = extract_mask_geometry(mask)
+            prob_crop, ox, oy = self._compute_prob_crop(frame_bgr, roi)
+            if prob_crop.size > 0:
+                max_jump = self.max_jump_frac * math.hypot(w, h)
+                min_area = max(45, int(0.0005 * h * w))
+                local_pred = (
+                    (pred_center[0] - ox, pred_center[1] - oy)
+                    if (self.status == "TRACKING" and pred_center is not None)
+                    else None
+                )
+                crop_mask = clean_binary_mask(
+                    prob_crop,
+                    threshold=120,
+                    min_area_px=min_area,
+                    pred_center=local_pred,
+                    expected_area=self._expected_area,
+                    max_jump_px=max_jump,
+                )
+                geom = extract_mask_geometry(crop_mask, full_shape=(h, w), offset_xy=(ox, oy))
+                if geom.area_px > 0:
+                    ch, cw = crop_mask.shape[:2]
+                    mask[oy:oy + ch, ox:ox + cw] = crop_mask
         displacement_px = 0.0
 
         if geom.area_px > 0 and geom.centroid_px is not None:
