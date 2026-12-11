@@ -301,15 +301,16 @@ class SegmenterTracker:
             area_px=0, area_pct=0.0, centroid_px=None, centroid_norm=None,
             bbox=(0, 0, 0, 0), orientation_deg=None, obb_points=None,
         )
-        if self._fg_hist is not None and self.status != "LOST":
-            if self._last_centroid is not None:
+        was_tracking = self.status == "TRACKING"
+        if self._fg_hist is not None:
+            if self._last_centroid is not None and was_tracking:
                 px = self._last_centroid[0] + self._velocity_px_s[0] * min(dt_s, 0.2)
                 py = self._last_centroid[1] + self._velocity_px_s[1] * min(dt_s, 0.2)
                 pred_center = (max(0.0, min(float(w), px)), max(0.0, min(float(h), py)))
 
-            # Narrow ROI while TRACKING, full frame while REACQUIRING
+            # Narrow ROI while TRACKING, full frame while REACQUIRING or LOST
             roi = None
-            if self.status == "TRACKING" and self._last_bbox is not None and pred_center is not None:
+            if was_tracking and self._last_bbox is not None and pred_center is not None:
                 _, _, bw, bh = self._last_bbox
                 pad = max(80, int(max(bw, bh) * 1.4))
                 rx0 = max(0, int(pred_center[0] - pad))
@@ -342,7 +343,7 @@ class SegmenterTracker:
         displacement_px = 0.0
 
         if geom.area_px > 0 and geom.centroid_px is not None:
-            if self._last_centroid is not None:
+            if self._last_centroid is not None and was_tracking:
                 dx = geom.centroid_px[0] - self._last_centroid[0]
                 dy = geom.centroid_px[1] - self._last_centroid[1]
                 displacement_px = math.hypot(dx, dy)
@@ -352,6 +353,8 @@ class SegmenterTracker:
                     0.6 * self._velocity_px_s[0] + 0.4 * inst_vx,
                     0.6 * self._velocity_px_s[1] + 0.4 * inst_vy,
                 )
+            else:
+                self._velocity_px_s = (0.0, 0.0)
             self._last_centroid = geom.centroid_px
             self._last_bbox = geom.bbox
             self._expected_area = 0.8 * (self._expected_area or geom.area_px) + 0.2 * geom.area_px
