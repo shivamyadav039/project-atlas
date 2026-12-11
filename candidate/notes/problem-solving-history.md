@@ -63,3 +63,17 @@
 ## 4. Verification & Browser Dashboard Fix
 - **Unit & Integration Tests (`npm run test`)**: `11/11` tests passing (`0` failed, `0` skipped).
 - **Dashboard Bug Caught & Fixed**: Visual verification on `http://localhost:5174/` showed an empty scenario list and black 3D canvas because `apps/dashboard/src/main.js` imports `candidate/black-box/store.js`, which had top-level `node:fs`/`node:path`/`node:url` imports that crashed Vite's browser bundle. Refactored `store.js` to lazy-load `node:*` modules only in Node.js with a browser-safe fallback, then verified `npm run build` (`dist/` built cleanly) and re-ran `npm run validate -- --level 2` (PASS).
+
+---
+
+## 5. Level 3 — Live Prompt-Driven Object Segmentation & Localization
+### Architecture (`candidate/vision/`)
+- **`grounder.py` (`VisionGrounder` + `AsyncGrounderWorker`)**: Pluggable plain-English grounding supporting OpenAI-compatible Chat Completions and Gemini REST (`VISION_API_URL`, `VISION_API_KEY`, `VISION_MODEL`), plus offline/mock mode (`--grounder offline` / `--mock-grounding`). Runs in a non-blocking single-slot background thread so the per-frame loop never stalls.
+- **`segmenter_tracker.py` (`SegmenterTracker` + `extract_mask_geometry`)**: Learns a background-suppressed 2D Hue-Saturation histogram + LAB chromaticity model from the grounded ROI, cleans per-frame probability maps with `3×3` open + `5×5` close morphology and `connectedComponentsWithStats` area/jump gating, and extracts exact centroid, tight bbox, area, and principal-axis orientation `theta` directly from `cv2.moments`. Handles occlusion/absence cleanly (`TRACKING → REACQUIRING → LOST` with `area_px = 0`, no hallucinated masks) and re-acquires on return.
+- **`runner.py` (`VisionPipeline`)**: Unified `process_frame(frame, timestamp_ms, description)` API and dual-mode CLI (`--video` and `--live`) outputting `out/tracks.jsonl` and `out/annotated.mp4`.
+
+### Verification & Benchmark (`python3 candidate/vision/test_and_benchmark.py`)
+- **Mask-geometry unit test (`35.0°` rotated `120×44` shape)**: Centroid error `0.01 px`, exact rasterized area `5400 px`, orientation error `0.54°`.
+- **End-to-end video + live dir test**: 65-frame clip with frames `25–44` absent verified `TRACKING → LOST (area_px=0) → TRACKING`, generating `tracks.jsonl` and `annotated.mp4` at `285.47 FPS`.
+- **Sustained CPU FPS benchmark (`120` frames @ `640×480`)**: **`412.2 FPS`** (`avg = 2.43 ms`, `p95 = 3.15 ms`), exceeding the `>= 15 FPS` requirement.
+- Documented setup in `candidate/vision/README.md`, `.env.example`, `requirements.txt`, and `candidate/notes/level-03-answers.md`.

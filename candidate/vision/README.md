@@ -1,15 +1,27 @@
-# Level 3 Workspace — Live Prompt-Driven Object Segmentation & Localization
+# Level 3 — Live Prompt-Driven Object Segmentation & Localization
 
-This directory is reserved for **Level 3 (Independent Computer Vision Task)** — open [`assessment/level-03/TASK.md`](../../assessment/level-03/TASK.md) for the full problem statement, constraints, and expected outputs.
+High-FPS (`400+ FPS` on CPU at `640×480`) plain-English object segmentation and localization pipeline supporting both **video files** and **live frame streams** through one unified `VisionPipeline.process_frame(frame, timestamp_ms, description)` API.
 
-Level 3 is **independent of the ATLAS-6R simulator** and has **no automated `npm run validate` check** — it is evaluated live with an unseen video or frame stream, a plain-English object description, and an evaluator-supplied VLM/LLM API key.
+## Architecture
+- [`grounder.py`](./grounder.py): Pluggable `VisionGrounder` + non-blocking `AsyncGrounderWorker` thread. Supports OpenAI-compatible Chat Completions and Gemini REST (`VISION_API_URL`, `VISION_API_KEY`, `VISION_MODEL`), plus a zero-key offline/mock mode (`--grounder offline` or `--mock-grounding`).
+- [`segmenter_tracker.py`](./segmenter_tracker.py): High-FPS local segmentation using background-suppressed 2D Hue-Saturation backprojection + LAB chromaticity contrast, morphological open/close denoising, connected-component gating, and exact moment-based geometry (`extract_mask_geometry`).
+- [`runner.py`](./runner.py): Dual-mode CLI (`--video` or `--live`) writing [`out/tracks.jsonl`](./out/tracks.jsonl) and [`out/annotated.mp4`](./out/annotated.mp4).
+- [`test_and_benchmark.py`](./test_and_benchmark.py): Rotated-shape geometry unit test, end-to-end absence/re-entry test (`TRACKING → LOST → REACQUIRING → TRACKING`), and sustained CPU FPS benchmark.
 
-## Suggested Layout
-- `grounder.*` — Pluggable async plain-English VLM/LLM grounding adapter (configured via `VISION_API_URL`, `VISION_API_KEY`, `VISION_MODEL`) + offline/mock test mode
-- `segmenter_tracker.*` — Fast local segmentation, mask propagation, morphological cleaning, and spatial geometry extractor
-- `runner.*` — CLI supporting `--prompt "<description>"` with both `--video <file>` and `--live <camera|frame_dir|stream>`
-- `test_and_benchmark.*` — Synthetic mask-geometry unit test + sample clip run + CPU FPS benchmark
-- `.env.example` — Template of environment variables for evaluator live API drop-in (never commit real API keys)
-- `out/` — Sample `tracks.jsonl` and `annotated.mp4` verification artifacts
-
-Update this `README.md` with exact install and run commands so the evaluator can test your pipeline in under 2 minutes.
+## Quick Start (< 2 Minutes)
+1. **Install dependencies** (Python 3.10+):
+   ```bash
+   pip install -r candidate/vision/requirements.txt
+   ```
+2. **Run verification tests & CPU FPS benchmark** (offline, no key needed):
+   ```bash
+   python3 candidate/vision/test_and_benchmark.py
+   ```
+3. **Run with a live VLM/LLM API key** (evaluator demo):
+   ```bash
+   cp candidate/vision/.env.example candidate/vision/.env
+   # Edit .env with VISION_API_URL, VISION_API_KEY, VISION_MODEL (or export in shell)
+   python3 candidate/vision/runner.py --prompt "the red coffee mug near the left edge" --video path/to/video.mp4
+   # Or live webcam / frame directory / stream URL:
+   python3 candidate/vision/runner.py --prompt "the silver wrench" --live 0 --preview
+   ```
