@@ -154,6 +154,11 @@ def iter_live_frames(live_source: str, default_fps: float = 30.0) -> Generator[T
             yield frame, (idx * 1000.0) / default_fps, default_fps
         return
 
+    if not (live_source.isdigit() or live_source.startswith(("http://", "https://", "rtsp://")) or os.path.exists(live_source)):
+        raise RuntimeError(
+            f"Live source '{live_source}' does not exist. Pass a camera index (0), an existing frame directory, or a stream URL."
+        )
+
     src: Any = int(live_source) if live_source.isdigit() else live_source
     cap = cv2.VideoCapture(src)
     if not cap.isOpened():

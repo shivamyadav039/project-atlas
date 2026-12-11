@@ -75,8 +75,8 @@ def _render_synthetic_frame(
     cv2.circle(frame, (520, 340), 34, (210, 100, 40), -1)
 
     if include_target:
-        # Moving & rotating red module
-        cx = int(120 + (idx % 60) * 5.5)
+        # Moving & rotating red module (smooth continuous trajectory, no wrap-around teleport)
+        cx = int(120 + idx * 5.5)
         cy = int(240 + 55 * np.sin(idx * 0.12))
         angle = (idx * 3.0) % 180.0
         rect = ((float(cx), float(cy)), (86.0, 42.0), float(angle))
